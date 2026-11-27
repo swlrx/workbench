@@ -60,7 +60,7 @@
   <button class="newtab" id="newTabBtn" title="新建标签页">+</button>
 
   <div id="urlModal">
-    <input type="text" id="urlInput" placeholder="输入网址，如 https://example.com" />
+    <input type="text" id="urlInput" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="输入网址，如 https://example.com" />
     <button id="urlOk">打开</button>
   </div>
 <script>
@@ -187,6 +187,8 @@ function submitUrl() {
 
 urlOk.addEventListener('click', submitUrl);
 urlInput.addEventListener('keydown', function(e) {
+  // Enter/Escape can confirm or cancel a candidate instead of submitting or closing the URL editor.
+  if (e.isComposing || e.keyCode === 229) return;
   if (e.key === 'Enter') submitUrl();
   if (e.key === 'Escape') urlModal.style.display = 'none';
 });

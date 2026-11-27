@@ -880,6 +880,7 @@ function loadTabQueue(queue) {
 function promptForNewTab() {
   // 在 tabbar 的 "+" 按钮位置弹出新建标签输入框（复用现有交互）
   if (tabbarView && !tabbarView.webContents.isDestroyed()) {
+    tabbarView.webContents.focus();
     tabbarView.webContents.send("tab:prompt-new");
   }
 }
@@ -1071,11 +1072,13 @@ function openUrlShortcut(url) {
   else newTab(normalizedUrl);
 }
 
-function attachViewInputShortcuts(webContents) {
+function attachViewInputShortcuts(webContents, { allowBareShortcuts = true } = {}) {
   webContents.on("before-input-event", (event, input) => {
     if (input.type !== "keyDown") return;
     const shortcut = shortcutFromInput(input);
     if (!shortcut) return;
+    // The tab bar includes the new-tab URL editor: unmodified text belongs to Chromium.
+    if (!allowBareShortcuts && /^[A-Z0-9]$/.test(shortcut)) return;
     if (["F5", "Ctrl+F5", "Shift+F5", "Ctrl+Shift+R"].includes(shortcut)) {
       event.preventDefault();
       if (shortcut !== "F5") webContents.reloadIgnoringCache();
@@ -1310,7 +1313,7 @@ function createWindow() {
       sandbox: false
     }
   });
-  attachViewInputShortcuts(tabbarView.webContents);
+  attachViewInputShortcuts(tabbarView.webContents, { allowBareShortcuts: false });
   mainWindow.contentView.addChildView(tabbarView);
   tabbarView.webContents.loadFile(path.join(__dirname, "tabbar.html"));
 
