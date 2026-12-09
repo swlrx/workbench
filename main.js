@@ -779,13 +779,25 @@ function copyUrl(url) {
 
 function showContentContextMenu(view, params) {
   const link = webLinkUrl(params.linkURL);
+  // Snapshot the selection before the native menu moves focus off the page.
+  const text = params.selectionText;
+  const copySelection = { label: "复制", enabled: Boolean(text), click: () => {
+    if (!text) return;
+    try {
+      clipboard.writeText(text);
+      tabbarView?.webContents.send("tab:url-copy-feedback", { copied: true, textOnly: true });
+    } catch {
+      dialog.showErrorBox("复制失败", "无法写入系统剪贴板。");
+    }
+  } };
   if (link) {
     Menu.buildFromTemplate([
       { label: "在外部浏览器打开", click: () => {
         void shell.openExternal(link).catch(() => dialog.showErrorBox("打开链接失败", "无法启动系统默认浏览器，可复制 URL 后手动打开。"));
       } },
       { label: "在工作台打开", click: () => newTab(link) },
-      { label: "复制 URL", click: () => copyUrl(link) }
+      { label: "复制 URL", click: () => copyUrl(link) },
+      ...(text ? [{ type: "separator" }, copySelection] : [])
     ]).popup({ window: mainWindow });
     return;
   }
@@ -796,7 +808,7 @@ function showContentContextMenu(view, params) {
     { label: "重新加载", click: () => view.webContents.reload() },
     { label: "强制重新加载", click: () => view.webContents.reloadIgnoringCache() },
     { type: "separator" },
-    { role: "copy", label: "复制", enabled: Boolean(params.selectionText) },
+    copySelection,
     { role: "paste", label: "粘贴", enabled: params.isEditable },
     { label: "在浏览器中打开", click: () => shell.openExternal(view.webContents.getURL()) }
   ]);
@@ -1038,10 +1050,11 @@ ipcMain.on("tab:show-copy-fallback", (event, url) => {
   void fallback.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
 });
 
-ipcMain.on("link:context-menu", (event, value) => {
+ipcMain.on("link:context-menu", (event, linkURL, selectionText) => {
   const entry = views.find(v => v.view.webContents === event.sender && v.id === activeId);
-  if (!entry || event.senderFrame !== event.sender.mainFrame || typeof value !== "string" || !webLinkUrl(value)) return;
-  showContentContextMenu(entry.view, { linkURL: value });
+  if (!entry || event.senderFrame !== event.sender.mainFrame || typeof linkURL !== "string" || typeof selectionText !== "string") return;
+  if (!webLinkUrl(linkURL) && !selectionText) return;
+  showContentContextMenu(entry.view, { linkURL, selectionText });
 });
 
 function openTabsSnapshot() {

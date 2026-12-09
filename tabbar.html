@@ -98,7 +98,7 @@ ipcRenderer.invoke('theme:get').then(t => applyThemeVars(t)).catch(() => {});
 function esc(s) { const d = document.createElement('div'); d.textContent = s || ''; return d.innerHTML; }
 
 let copyFeedback;
-ipcRenderer.on('tab:url-copy-feedback', (_event, { copied, url }) => {
+ipcRenderer.on('tab:url-copy-feedback', (_event, { copied, url, textOnly }) => {
   if (!copied) {
     ipcRenderer.send('tab:show-copy-fallback', url);
     return;
@@ -106,7 +106,7 @@ ipcRenderer.on('tab:url-copy-feedback', (_event, { copied, url }) => {
   copyFeedback?.remove();
   const notice = document.createElement('span');
   notice.setAttribute('role', 'status');
-  notice.textContent = '已复制 URL';
+  notice.textContent = textOnly ? '已复制文本' : '已复制 URL';
   notice.style.cssText = 'position:fixed;right:10px;top:4px;padding:5px 10px;border-radius:5px;background:#245f87;color:white;z-index:100;pointer-events:none';
   document.body.append(notice);
   copyFeedback = notice;
