@@ -36,10 +36,14 @@
   .footer { display: flex; justify-content: space-between; margin-top: 16px; }
   .footer-right { display: flex; gap: 8px; }
   #error { color: var(--error); min-height: 22px; margin-top: 10px; }
+  #open-tabs { max-height: 200px; overflow: auto; margin-bottom: 18px; }
+  #open-tabs li { margin: 8px 0; overflow-wrap: anywhere; }
 </style>
 </head>
 <body>
 <h2>网址与快捷键管理</h2>
+<h3>当前已打开的标签</h3>
+<ul id="open-tabs"></ul>
 <div class="hint">可设置网址、标签别名和跳转快捷键。前四个网址默认使用 F1–F4；点击快捷键框后直接按下新组合，Backspace/Delete 可清空。保存时会检测重复及工作台/Windows 常见冲突。</div>
 <div id="list"></div>
 <div id="error"></div>
@@ -54,6 +58,28 @@
 const { ipcRenderer } = require('electron');
 const list = document.getElementById('list');
 const errorEl = document.getElementById('error');
+const openTabs = document.getElementById('open-tabs');
+function renderOpenTabs(tabs) {
+  openTabs.replaceChildren();
+  for (const tab of tabs) {
+    const item = document.createElement('li');
+    const title = document.createElement('strong');
+    title.textContent = (tab.active ? '当前 · ' : '') + tab.title;
+    const url = document.createElement('div');
+    url.textContent = tab.url;
+    item.append(title, url);
+    openTabs.append(item);
+  }
+  if (!tabs.length) {
+    const item = document.createElement('li');
+    item.textContent = '没有打开的标签';
+    openTabs.append(item);
+  }
+}
+ipcRenderer.on('settings:open-tabs-update', (_event, tabs) => renderOpenTabs(tabs));
+ipcRenderer.invoke('settings:open-tabs').then(renderOpenTabs).catch(() => {
+  openTabs.textContent = '无法读取已打开的标签';
+});
 let state = { urls: [], defaultUrl: '', aliases: {}, shortcuts: {} };
 
 // 主题跟随主进程

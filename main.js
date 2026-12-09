@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, dialog, Menu, Notification, screen, session, ipcMain, shell } = require("electron");
+const { app, BrowserWindow, WebContentsView, clipboard, dialog, Menu, Notification, screen, session, ipcMain, shell } = require("electron");
 const fs = require("fs");
 const path = require("path");
 const { autoUpdater } = require("electron-updater");
@@ -755,7 +755,40 @@ function isAllowedMediaCheck(permission, details = {}) {
   return settings.microphone || settings.camera;
 }
 
+function webLinkUrl(value) {
+  try {
+    const url = new URL(value);
+    return ["http:", "https:"].includes(url.protocol) && !url.username && !url.password ? url.href : null;
+  } catch { return null; }
+}
+
+function currentTabUrl(entry) {
+  const contents = entry.view.webContents;
+  return (contents.isDestroyed() ? "" : contents.getURL()) || entry.url;
+}
+
+function copyUrl(url) {
+  try {
+    clipboard.writeText(url);
+    if (clipboard.readText() !== url) throw new Error("Clipboard write did not complete");
+    tabbarView?.webContents.send("tab:url-copy-feedback", { copied: true });
+  } catch {
+    tabbarView?.webContents.send("tab:url-copy-feedback", { copied: false, url });
+  }
+}
+
 function showContentContextMenu(view, params) {
+  const link = webLinkUrl(params.linkURL);
+  if (link) {
+    Menu.buildFromTemplate([
+      { label: "在外部浏览器打开", click: () => {
+        void shell.openExternal(link).catch(() => dialog.showErrorBox("打开链接失败", "无法启动系统默认浏览器，可复制 URL 后手动打开。"));
+      } },
+      { label: "在工作台打开", click: () => newTab(link) },
+      { label: "复制 URL", click: () => copyUrl(link) }
+    ]).popup({ window: mainWindow });
+    return;
+  }
   const menu = Menu.buildFromTemplate([
     { label: "后退", enabled: view.webContents.canGoBack(), click: () => view.webContents.goBack() },
     { label: "前进", enabled: view.webContents.canGoForward(), click: () => view.webContents.goForward() },
@@ -988,6 +1021,44 @@ ipcMain.on("tab:new", (_event, url) => newTab(url));
 ipcMain.on("tab:switch", (_event, id) => switchTab(id));
 ipcMain.on("tab:close", (_event, id) => closeTab(id));
 
+ipcMain.on("tab:context-menu", (event, id) => {
+  if (event.sender !== tabbarView?.webContents || event.senderFrame !== event.sender.mainFrame) return;
+  const entry = views.find(v => v.id === id);
+  if (!entry) return;
+  Menu.buildFromTemplate([
+    { label: "复制完整 URL", click: () => copyUrl(currentTabUrl(entry)) }
+  ]).popup({ window: mainWindow });
+});
+
+ipcMain.on("tab:show-copy-fallback", (event, url) => {
+  if (event.sender !== tabbarView?.webContents || event.senderFrame !== event.sender.mainFrame || typeof url !== "string") return;
+  const fallback = new BrowserWindow({ parent: mainWindow, modal: true, width: 560, height: 200, autoHideMenuBar: true });
+  const escaped = url.replaceAll("&", "&amp;").replaceAll("<", "&lt;");
+  const html = `<meta charset="utf-8"><title>无法复制 URL</title><p>剪贴板写入失败，请选中下面的地址手动复制。</p><textarea readonly aria-label="完整 URL" style="width:95%;height:65px">${escaped}</textarea>`;
+  void fallback.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+});
+
+ipcMain.on("link:context-menu", (event, value) => {
+  const entry = views.find(v => v.view.webContents === event.sender && v.id === activeId);
+  if (!entry || event.senderFrame !== event.sender.mainFrame || typeof value !== "string" || !webLinkUrl(value)) return;
+  showContentContextMenu(entry.view, { linkURL: value });
+});
+
+function openTabsSnapshot() {
+  return views.map(v => ({ title: v.title, url: currentTabUrl(v), active: activeId === v.id }));
+}
+
+ipcMain.handle("settings:open-tabs", event => {
+  if (event.sender !== settingsWindow?.webContents || event.senderFrame !== event.sender.mainFrame) return [];
+  return openTabsSnapshot();
+});
+
+function syncOpenTabs() {
+  if (settingsWindow && !settingsWindow.isDestroyed()) {
+    settingsWindow.webContents.send("settings:open-tabs-update", openTabsSnapshot());
+  }
+}
+
 ipcMain.on("tab:move", (_event, dragId, targetId, after) => moveTab(dragId, targetId, after));
 
 // 拖拽排序：把 dragId 标签移动到 targetId 的前/后，并持久化
@@ -1005,6 +1076,7 @@ function moveTab(dragId, targetId, after) {
 }
 
 function syncTabbar() {
+  syncOpenTabs();
   if (!tabbarView) return;
   const tabs = views.map(v => ({ id: v.id, title: v.title }));
   tabbarView.webContents.send("tab:update", { tabs, activeId });
@@ -1171,12 +1243,16 @@ function createView(url, options = {}) {
     // 标签重命名立即覆盖成网页标题，看起来像“重命名失效”。
     // 有用户别名时保留配置入口作为稳定键；未命名标签才记录实际导航 URL，
     // 供崩溃重建和恢复标签时回到最后页面。
-    if (entry.alias) return;
+    if (entry.alias) { syncOpenTabs(); return; }
     entry.url = normalizedUrl;
     entry.alias = getAliasForUrl(normalizedUrl);
     entry.title = entry.alias || entry.pageTitle || normalizedUrl;
     saveTabState();
     syncTabbar();
+  });
+
+  view.webContents.on("did-navigate-in-page", (_event, _url, isMainFrame) => {
+    if (isMainFrame) syncOpenTabs();
   });
 
   view.webContents.on("page-title-updated", (event) => {
