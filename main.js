@@ -755,6 +755,17 @@ function isAllowedMediaCheck(permission, details = {}) {
   return settings.microphone || settings.camera;
 }
 
+// Allow text writes from the active, configured site's main frame only.
+function isAllowedClipboardWrite(contents, permission, requestingUrl, details) {
+  if (permission !== "clipboard-sanitized-write" || details?.isMainFrame !== true || !contents) return false;
+  if (!views.some(entry => entry.id === activeId && entry.view.webContents === contents)) return false;
+  try {
+    const origin = new URL(requestingUrl).origin;
+    if (origin === "null" || new URL(contents.getURL()).origin !== origin) return false;
+    return loadAppSettings().urls.some(url => new URL(url).origin === origin);
+  } catch { return false; }
+}
+
 function webLinkUrl(value) {
   try {
     const url = new URL(value);
@@ -1410,11 +1421,13 @@ function createWindow() {
     restoreTabs();
   });
 
-  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) => {
-    callback(permission === "notifications" || isAllowedMediaRequest(permission, details));
+  session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
+    callback(permission === "notifications" || isAllowedMediaRequest(permission, details) ||
+      isAllowedClipboardWrite(wc, permission, details?.requestingUrl, details));
   });
-  session.defaultSession.setPermissionCheckHandler((_wc, permission, _origin, details) => {
-    return permission === "notifications" || isAllowedMediaCheck(permission, details);
+  session.defaultSession.setPermissionCheckHandler((wc, permission, origin, details) => {
+    return permission === "notifications" || isAllowedMediaCheck(permission, details) ||
+      isAllowedClipboardWrite(wc, permission, origin, details);
   });
 }
 
