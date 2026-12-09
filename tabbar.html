@@ -32,6 +32,9 @@
   .tab.drop-before { box-shadow: inset 3px 0 0 var(--fg); }
   .tab.drop-after { box-shadow: inset -3px 0 0 var(--fg); }
   .tab .title { min-width: 0; overflow: hidden; text-overflow: ellipsis; flex: 1 1 auto; pointer-events: none; }
+  .tab .title:has(+ .status) { flex: 0 1 auto; }
+  .tab .status { flex: 0 0 auto; pointer-events: none; }
+  .tab .status + .close { margin-left: auto; }
   .tab .close { width: 18px; height: 18px; display: flex; align-items: center; justify-content: center; border-radius: 3px; font-size: 15px; opacity: .5; flex-shrink: 0; line-height: 1; }
   .tab .close:hover { opacity: 1; background: var(--hover-strong); }
   .newtab {
@@ -118,7 +121,9 @@ function renderTabs(tabs, activeId) {
   for (const tab of tabs) {
     const el = document.createElement('div');
     el.className = 'tab' + (tab.id === activeId ? ' active' : '');
-    el.innerHTML = '<span class="title">' + esc(tab.title) + '</span><span class="close" data-id="' + tab.id + '">\u00d7</span>';
+    el.innerHTML = '<span class="title">' + esc(tab.title) + '</span>' +
+      (tab.status ? '<span class="status">' + esc(tab.status) + '</span>' : '') +
+      '<span class="close" data-id="' + tab.id + '">\u00d7</span>';
     el.addEventListener('click', function(e) {
       if (!e.target.classList.contains('close')) ipcRenderer.send('tab:switch', tab.id);
     });

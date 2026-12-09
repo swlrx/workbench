@@ -1099,10 +1099,16 @@ function moveTab(dragId, targetId, after) {
   saveTabState();
 }
 
+function hermesTabStatus(pageTitle) {
+  // Hermes Webapp publishes `(unread) ⚠/● <session> · Hermes` in document.title.
+  const match = /^(?:(\([1-9]\d*\)) )?(?:([⚠●]) )?(?:Hermes|.+ · Hermes)$/u.exec(pageTitle);
+  return match ? [match[1], match[2]].filter(Boolean).join(" ") : "";
+}
+
 function syncTabbar() {
   syncOpenTabs();
   if (!tabbarView) return;
-  const tabs = views.map(v => ({ id: v.id, title: v.title }));
+  const tabs = views.map(v => ({ id: v.id, title: v.title, status: v.alias ? hermesTabStatus(v.pageTitle) : "" }));
   tabbarView.webContents.send("tab:update", { tabs, activeId });
 }
 
@@ -1279,11 +1285,11 @@ function createView(url, options = {}) {
     if (isMainFrame) syncOpenTabs();
   });
 
-  view.webContents.on("page-title-updated", (event) => {
+  view.webContents.on("page-title-updated", (event, title) => {
     event.preventDefault();
     const idx = views.findIndex(v => v.id === id);
     if (idx >= 0) {
-      views[idx].pageTitle = view.webContents.getTitle() || url;
+      views[idx].pageTitle = title || url;
       views[idx].title = views[idx].alias || views[idx].pageTitle;
       syncTabbar();
     }
