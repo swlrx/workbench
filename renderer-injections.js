@@ -1,6 +1,6 @@
 const NATIVE_NOTIFICATION_BRIDGE_SCRIPT = `
   (() => {
-    const bridge = window.hermesDesktop;
+    const bridge = window.workbenchBridge;
     if (!bridge || typeof bridge.notifyCompletion !== "function") return false;
 
     const nativeConfirm = window.confirm.bind(window);
