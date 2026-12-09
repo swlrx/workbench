@@ -1,16 +1,17 @@
 {
   "name": "workbench",
-  "version": "3.5.40",
+  "version": "3.5.41",
   "description": "工作台 Workbench - 多标签内网客户端",
   "main": "main.js",
   "author": "swlrx",
   "license": "MIT",
   "scripts": {
     "start": "electron .",
+    "predist:win": "node scripts/update-electron.cjs",
     "dist:win": "electron-builder --win nsis --x64"
   },
   "devDependencies": {
-    "electron": "^36.9.5",
+    "electron": "45.6.2",
     "electron-builder": "^24.13.3"
   },
   "build": {
