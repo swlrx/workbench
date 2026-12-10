@@ -46,42 +46,56 @@ function createLoginStore(userData, safeStorage, platform = process.platform) {
       throw new Error("System encryption unavailable");
     }
   }
+  async function accounts(origin, entries) {
+    const encrypted = entries.get(origin);
+    if (!encrypted) return [];
+    await requireEncryption();
+    const { result } = await safeStorage.decryptStringAsync(Buffer.from(encrypted, "base64"));
+    const payload = JSON.parse(result);
+    const list = Array.isArray(payload.accounts) ? payload.accounts : [payload];
+    if (payload.origin !== origin || !list.length || !list.every(validCredentials) ||
+      new Set(list.map(account => account.username)).size !== list.length) throw new Error("Invalid saved login");
+    return list.map(({ username, password }) => ({ username, password }));
+  }
+  async function saveAccounts(origin, entries, list) {
+    if (list.length) {
+      await requireEncryption();
+      const encrypted = await safeStorage.encryptStringAsync(JSON.stringify({ origin, accounts: list }));
+      entries.set(origin, encrypted.toString("base64"));
+    } else {
+      entries.delete(origin);
+    }
+    write(entries);
+  }
   return {
     read,
     async put(origin, credentials) {
       if (!origin || getLoginOrigin(origin) !== origin || !validCredentials(credentials)) throw new Error("Invalid login");
-      await requireEncryption();
-      const payload = JSON.stringify({ origin, username: credentials.username, password: credentials.password });
-      const encrypted = await safeStorage.encryptStringAsync(payload);
       const entries = read();
-      entries.set(origin, encrypted.toString("base64"));
-      write(entries);
+      const list = await accounts(origin, entries);
+      const account = { username: credentials.username, password: credentials.password };
+      const index = list.findIndex(item => item.username === account.username);
+      if (index < 0) list.push(account);
+      else list[index] = account;
+      await saveAccounts(origin, entries, list);
     },
-    async get(origin) {
-      const encrypted = read().get(origin);
-      if (!encrypted) return null;
-      await requireEncryption();
-      const decrypted = await safeStorage.decryptStringAsync(Buffer.from(encrypted, "base64"));
-      const payload = JSON.parse(decrypted.result);
-      if (payload.origin !== origin || !validCredentials(payload)) throw new Error("Invalid saved login");
-      if (decrypted.shouldReEncrypt) {
-        const updated = await safeStorage.encryptStringAsync(decrypted.result);
-        const entries = read();
-        if (entries.get(origin) !== encrypted) return null;
-        entries.set(origin, updated.toString("base64"));
-        write(entries);
-      }
-      return { username: payload.username, password: payload.password };
+    async usernames(origin) {
+      return (await accounts(origin, read())).map(item => item.username);
     },
-    remove(origin) {
+    async get(origin, username) {
+      return (await accounts(origin, read())).find(item => item.username === username) || null;
+    },
+    async remove(origin, username) {
       const entries = read();
-      if (entries.delete(origin)) write(entries);
+      const list = await accounts(origin, entries);
+      const remaining = list.filter(item => item.username !== username);
+      if (remaining.length !== list.length) await saveAccounts(origin, entries, remaining);
     }
   };
 }
 
 // Serialized into an isolated world, only when the user chooses a native menu action.
-function workbenchLoginForm(expectedUrl, credentials) {
+function workbenchLoginForm(expectedUrl, credentials, trigger) {
   if (window !== window.top || location.href !== expectedUrl) return null;
   const visible = input => !input.matches(":disabled") && !input.readOnly &&
     input.getClientRects().length > 0 && getComputedStyle(input).visibility === "visible";
@@ -107,6 +121,7 @@ function workbenchLoginForm(expectedUrl, credentials) {
   const candidates = preferred.length ? preferred : probable.length ? probable : names;
   if (candidates.length !== 1) return null;
   const [username] = candidates;
+  if (trigger) return username === trigger;
   if (!credentials) return username.value.trim() && password.value ? { username: username.value, password: password.value } : null;
   const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
   setValue.call(username, credentials.username);

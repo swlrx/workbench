@@ -1,4 +1,16 @@
 const { contextBridge, ipcRenderer } = require("electron");
+const { workbenchLoginForm } = require("./scripts/site-logins.cjs");
+
+// The dropdown is native UI: the webpage never receives the saved account list.
+if (process.isMainFrame) {
+  window.addEventListener("click", event => {
+    if (!event.isTrusted || event.button !== 0 || !(event.target instanceof HTMLInputElement) ||
+      !["http:", "https:"].includes(location.protocol)) return;
+    if (!workbenchLoginForm(location.href, null, event.target)) return;
+    const { left, bottom } = event.target.getBoundingClientRect();
+    ipcRenderer.send("site-login:pick", location.href, left, bottom);
+  }, true);
+}
 
 // Keep Workbench IPC separate from the official Hermes Desktop bridge.
 contextBridge.exposeInMainWorld("workbenchBridge", {

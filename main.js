@@ -6,6 +6,8 @@ const { injectNativeNotificationBridge } = require("./renderer-injections");
 const { createLoginStore, getLoginOrigin, workbenchLoginForm } = require("./scripts/site-logins.cjs");
 const siteLogins = createLoginStore(() => app.getPath("userData"), safeStorage);
 let loginActionRunning = false;
+let loginPicker = null;
+const loginNavigation = new WeakMap();
 
 // Add trusted self-signed certificate hosts here for private deployments.
 // Keep the public repository empty by default.
@@ -492,48 +494,92 @@ function saveWindowState() {
 }
 
 function activeLoginPage() {
-  const contents = views.find(entry => entry.id === activeId)?.view.webContents;
+  const view = views.find(entry => entry.id === activeId)?.view;
+  const contents = view?.webContents;
   if (!contents || contents.isDestroyed() || contents.isLoadingMainFrame()) return null;
   const frame = contents.mainFrame;
   const url = frame.url;
   const origin = getLoginOrigin(url);
   if (!origin || !loadAppSettings().urls.some(configured => getLoginOrigin(configured) === origin)) return null;
-  return { contents, frame, url, origin };
+  return { view, contents, frame, url, origin, navigation: loginNavigation.get(contents) };
 }
 
-async function runLoginAction(action, deleteOrigin) {
+function isCurrentLoginPage(page) {
+  const current = activeLoginPage();
+  return current && current.contents === page.contents && current.frame === page.frame &&
+    current.url === page.url && current.navigation === page.navigation;
+}
+
+const loginMenuLabel = username => username.replace(/[\p{Cc}\p{Cf}]/gu, "�").replaceAll("&", "&&");
+
+async function showLoginPicker(action, page, origin = page?.origin, anchor) {
+  if (loginActionRunning || loginPicker || !mainWindow || mainWindow.isDestroyed() || !origin) return;
+  loginActionRunning = true;
+  try {
+    const names = await siteLogins.usernames(origin);
+    if ((page && !isCurrentLoginPage(page)) || mainWindow.isDestroyed()) return;
+    if (!names.length) {
+      if (!anchor) dialog.showMessageBoxSync(mainWindow, { type: "info", message: "此站点还没有保存账号密码。" });
+      return;
+    }
+    const menu = Menu.buildFromTemplate([
+      { label: `${action === "delete" ? "选择要删除的账号" : "选择已保存的账号"} · ${origin}`, enabled: false },
+      { type: "separator" },
+      ...names.map(username => ({ label: loginMenuLabel(username), click: () => void runLoginAction(action, page, origin, username, Boolean(anchor)) })),
+      ...(anchor && origin.startsWith("http:") ? [{ type: "separator" }, { label: "HTTP 传输不加密，请仅在可信网络使用", enabled: false }] : [])
+    ]);
+    loginPicker = menu;
+    const close = details => { if (details.isMainFrame) menu.closePopup(mainWindow); };
+    const cleanup = () => {
+      page?.contents.removeListener("did-start-navigation", close);
+      if (loginPicker === menu) loginPicker = null;
+    };
+    page?.contents.on("did-start-navigation", close);
+    try { menu.popup({ window: mainWindow, ...anchor, callback: cleanup }); }
+    catch (error) { cleanup(); throw error; }
+  } catch {
+    loginPicker = null;
+    if (!anchor) dialog.showErrorBox("网站账号密码", "无法读取本机保存的账号。");
+  } finally {
+    loginActionRunning = false;
+  }
+}
+
+ipcMain.on("site-login:pick", (event, url, left, bottom) => {
+  if (loginActionRunning || loginPicker || ![left, bottom].every(Number.isFinite)) return;
+  const page = activeLoginPage();
+  if (!page || page.contents !== event.sender || page.frame !== event.senderFrame || page.url !== url) return;
+  const { x, y, width, height } = page.view.getBounds();
+  const zoom = page.contents.getZoomFactor();
+  const clamp = (value, size) => Math.round(Math.max(0, Math.min(value, Math.max(0, size - 1))));
+  void showLoginPicker("fill", page, page.origin, { x: x + clamp(left * zoom, width), y: y + clamp(bottom * zoom, height) });
+});
+
+async function runLoginAction(action, page = activeLoginPage(), origin = page?.origin, username, chosenOnPage = false) {
   if (loginActionRunning || !mainWindow || mainWindow.isDestroyed()) return;
   loginActionRunning = true;
   try {
-    const page = action === "delete" ? null : activeLoginPage();
-    const origin = deleteOrigin || page?.origin;
     if (!origin) {
       dialog.showMessageBoxSync(mainWindow, { type: "info", message: "请先打开已配置网站的登录页。", detail: "如果登录页跳转到不同域名或端口，请先将实际登录站点加入网址管理。" });
       return;
     }
-    const entries = siteLogins.read();
-    if (action === "fill" && !entries.has(origin)) {
-      dialog.showMessageBoxSync(mainWindow, { type: "info", message: "此站点还没有保存账号密码。" });
-      return;
-    }
-    const label = action === "delete" ? "删除" : action === "fill" ? "填入" : entries.has(origin) ? "更新保存" : "保存";
+    if (page && !isCurrentLoginPage(page)) return;
+    const label = action === "delete" ? "删除" : action === "fill" ? "填入" : "保存";
     const httpWarning = origin.startsWith("http:") && action !== "delete" ? "\n\n此站点使用 HTTP，凭证在网络传输中没有加密，请仅在可信网络和站点使用。" : "";
-    const { response } = await dialog.showMessageBox(mainWindow, {
+    if (!chosenOnPage && (await dialog.showMessageBox(mainWindow, {
       type: httpWarning || action === "delete" ? "warning" : "question",
       title: "网站账号密码",
-      message: `${label}此站点的账号密码？`, detail: origin + httpWarning,
+      message: `${label}此站点的账号密码？`, detail: origin + (username ? `\n账号：${username.replace(/[\p{Cc}\p{Cf}]/gu, "�")}` : "") + httpWarning,
       buttons: [label, "取消"], defaultId: 1, cancelId: 1, noLink: true
-    });
-    if (response !== 0) return;
+    })).response !== 0) return;
     if (action === "delete") {
-      await siteLogins.remove(origin);
+      await siteLogins.remove(origin, username);
       setupApplicationMenu();
       return;
     }
-    const credentials = action === "fill" ? await siteLogins.get(origin) : null;
+    const credentials = action === "fill" ? await siteLogins.get(origin, username) : null;
     if (action === "fill" && !credentials) return;
-    const current = activeLoginPage();
-    if (!current || current.frame !== page.frame || current.contents !== page.contents || current.url !== page.url) return;
+    if (!isCurrentLoginPage(page)) return;
     const source = `(${workbenchLoginForm.toString()})(${JSON.stringify(page.url)}, ${JSON.stringify(credentials)})`;
     const result = await page.contents.executeJavaScriptInIsolatedWorld(1041, [{ code: source }]);
     if (!result) {
@@ -541,8 +587,7 @@ async function runLoginAction(action, deleteOrigin) {
       return;
     }
     if (action === "save") {
-      const after = activeLoginPage();
-      if (!after || after.frame !== page.frame || after.contents !== page.contents || after.url !== page.url) return;
+      if (!isCurrentLoginPage(page)) return;
       await siteLogins.put(origin, result);
       setupApplicationMenu();
       dialog.showMessageBoxSync(mainWindow, { type: "info", message: "账号密码已加密保存在本机。" });
@@ -561,9 +606,13 @@ function loginMenu() {
     label: "网站账号密码",
     submenu: [
       { label: "保存当前登录表单…", click: () => void runLoginAction("save") },
-      { label: "填入当前登录表单…", click: () => void runLoginAction("fill") },
+      { label: "填入当前登录表单…", click: () => {
+        const page = activeLoginPage();
+        if (page) void showLoginPicker("fill", page);
+        else dialog.showMessageBoxSync(mainWindow, { type: "info", message: "请先打开已配置网站的登录页。" });
+      } },
       { label: "删除已保存的账号密码", enabled: origins.length > 0,
-        submenu: origins.length ? origins.map(origin => ({ label: origin, click: () => void runLoginAction("delete", origin) })) : [{ label: "无已保存的账号密码", enabled: false }] }
+        submenu: origins.length ? origins.map(origin => ({ label: origin, click: () => void showLoginPicker("delete", null, origin) })) : [{ label: "无已保存的账号密码", enabled: false }] }
     ]
   };
 }
@@ -1309,6 +1358,9 @@ function createView(url, options = {}) {
   // 跨域跳转（例如业务站点 → 统一登录 → 回调地址）在当前内置页面继续，
   // 不得调用 shell.openExternal，否则登录会脱离本客户端的会话。
   view.webContents.on("will-navigate", (_event, _u) => {});
+  view.webContents.on("did-start-navigation", details => {
+    if (details.isMainFrame) loginNavigation.set(view.webContents, {});
+  });
 
   // F5/强刷快捷键在内容视图获得焦点时也必须生效。
   attachViewInputShortcuts(view.webContents);
