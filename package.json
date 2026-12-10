@@ -1,6 +1,6 @@
 {
   "name": "workbench",
-  "version": "3.5.45",
+  "version": "3.5.46",
   "description": "工作台 Workbench - 多标签内网客户端",
   "main": "main.js",
   "author": "swlrx",
@@ -36,6 +36,9 @@
       "update-progress.html",
       "tabbar.html",
       "settings.html",
+      "settings.css",
+      "site-accounts.html",
+      "open-tabs.html",
       "assets/**/*"
     ],
     "win": {

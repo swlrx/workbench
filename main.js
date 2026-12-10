@@ -25,7 +25,7 @@ let activeId = null;
 let nextId = 1;
 let downloadHandlingReady = false;
 let sessionDataFlushed = false;
-let settingsWindow = null;
+const settingsWindows = new Map();
 let currentTheme = "dark";
 let updateCheckRunning = false;
 let updateDownloadRunning = false;
@@ -419,8 +419,8 @@ function applyTheme(theme) {
   for (const entry of views) {
     if (!entry.view.webContents.isDestroyed()) entry.view.setBackgroundColor(bg);
   }
-  if (settingsWindow && !settingsWindow.isDestroyed()) {
-    settingsWindow.webContents.send("theme:update", currentTheme);
+  for (const window of settingsWindows.values()) {
+    if (!window.isDestroyed()) window.webContents.send("theme:update", currentTheme);
   }
   setupApplicationMenu();
 }
@@ -437,33 +437,36 @@ ipcMain.handle("theme:set", (_event, theme) => setTheme(theme));
 ipcMain.handle("theme:get", () => currentTheme);
 
 function showUrlManager(section = "urls") {
+  const pages = {
+    urls: { file: "settings.html", title: "网址与快捷键", width: 1080, minWidth: 900 },
+    logins: { file: "site-accounts.html", title: "网站账号密码", width: 750, minWidth: 560 },
+    tabs: { file: "open-tabs.html", title: "已打开的标签", width: 820, minWidth: 560 }
+  };
+  const page = pages[section];
+  const settingsWindow = settingsWindows.get(section);
   if (settingsWindow && !settingsWindow.isDestroyed()) {
     settingsWindow.show();
     settingsWindow.focus();
-    const contents = settingsWindow.webContents;
-    const select = () => { if (!contents.isDestroyed()) contents.send("settings:section", section); };
-    if (contents.isLoadingMainFrame()) contents.once("did-finish-load", select);
-    else select();
     return;
   }
-  settingsWindow = new BrowserWindow({
+  const window = new BrowserWindow({
     parent: mainWindow,
-    modal: true,
-    title: "工作台设置",
-    width: 1080,
+    title: page.title,
+    width: page.width,
     height: 560,
-    minWidth: 900,
+    minWidth: page.minWidth,
     minHeight: 480,
     autoHideMenuBar: true,
     icon: iconPath,
     backgroundColor: themeColors[currentTheme],
     webPreferences: { nodeIntegration: true, contextIsolation: false, sandbox: false }
   });
-  settingsWindow.setMenuBarVisibility(false);
-  settingsWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  settingsWindow.webContents.on("will-frame-navigate", event => event.preventDefault());
-  settingsWindow.loadFile(path.join(__dirname, "settings.html"), { query: { section } });
-  settingsWindow.on("closed", () => { settingsWindow = null; });
+  settingsWindows.set(section, window);
+  window.setMenu(null);
+  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  window.webContents.on("will-frame-navigate", event => event.preventDefault());
+  window.loadFile(path.join(__dirname, page.file));
+  window.on("closed", () => settingsWindows.delete(section));
 }
 
 function loadWindowState() {
@@ -599,6 +602,8 @@ async function runLoginAction(action, page = activeLoginPage(), origin = page?.o
     if (action === "save") {
       if (!isCurrentLoginPage(page)) return;
       await siteLogins.put(origin, result);
+      const accountsWindow = settingsWindows.get("logins");
+      if (accountsWindow && !accountsWindow.isDestroyed()) accountsWindow.webContents.send("settings:login-update");
       dialog.showMessageBoxSync(mainWindow, { type: "info", message: "账号密码已加密保存在本机。" });
     }
   } catch {
@@ -1179,8 +1184,11 @@ ipcMain.handle("autostart:get", () => getAutoStartStatus());
 ipcMain.handle("autostart:set", (_event, enabled) => setAutoStart(enabled));
 ipcMain.handle("settings:get", () => loadAppSettings());
 ipcMain.handle("settings:save", (event, settings) => {
-  checkSettingsSender(event);
-  return saveAppSettings(settings || {});
+  checkSettingsSender(event, "urls");
+  if (!Array.isArray(settings?.urls)) throw new Error("网址列表格式不正确");
+  const current = loadAppSettings();
+  return saveAppSettings({ ...current, urls: settings.urls, defaultUrl: settings.defaultUrl,
+    aliases: settings.aliases, shortcuts: settings.shortcuts });
 });
 ipcMain.handle("shortcuts:validate", (_event, settings) => {
   const urls = Array.isArray(settings?.urls) ? settings.urls.map(normalizeTabUrl).filter(Boolean) : [];
@@ -1220,26 +1228,31 @@ function openTabsSnapshot() {
   return views.map(v => ({ id: v.id, title: v.title, url: currentTabUrl(v), active: activeId === v.id }));
 }
 
-function checkSettingsSender(event) {
-  if (event.sender !== settingsWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error("仅工作台设置可操作");
+function checkSettingsSender(event, section) {
+  const window = settingsWindows.get(section);
+  if (!window || window.isDestroyed() || event.sender !== window.webContents || event.senderFrame !== event.sender.mainFrame) {
+    throw new Error("仅对应的管理窗口可操作");
+  }
+  return window;
 }
 
 ipcMain.handle("settings:open-tabs", event => {
-  checkSettingsSender(event);
+  checkSettingsSender(event, "tabs");
   return openTabsSnapshot();
 });
 
 ipcMain.handle("settings:tab-action", (event, action, id) => {
-  checkSettingsSender(event);
+  const window = checkSettingsSender(event, "tabs");
   if (!Number.isInteger(id) || !views.some(entry => entry.id === id)) return;
   if (action === "switch") {
     switchTab(id);
-    settingsWindow.close();
+    window.close();
+    mainWindow.focus();
   } else if (action === "close") closeTab(id);
 });
 
 ipcMain.handle("settings:login-list", async event => {
-  checkSettingsSender(event);
+  checkSettingsSender(event, "logins");
   const result = [];
   for (const origin of [...siteLogins.read().keys()].sort()) {
     try { result.push({ origin, usernames: await siteLogins.usernames(origin) }); }
@@ -1249,7 +1262,7 @@ ipcMain.handle("settings:login-list", async event => {
 });
 
 ipcMain.handle("settings:login-change", async (event, action, origin, username, password) => {
-  checkSettingsSender(event);
+  checkSettingsSender(event, "logins");
   if (!origin || getLoginOrigin(origin) !== origin || typeof username !== "string" || !username.trim() ||
       !(action === "delete" || (action === "update" && typeof password === "string" && password.length))) throw new Error("账号参数无效");
   if (loginActionRunning) throw new Error("正在处理另一项账号操作，请重试");
@@ -1269,6 +1282,7 @@ ipcMain.handle("settings:login-change", async (event, action, origin, username, 
 
 
 function syncOpenTabs() {
+  const settingsWindow = settingsWindows.get("tabs");
   if (settingsWindow && !settingsWindow.isDestroyed()) {
     settingsWindow.webContents.send("settings:open-tabs-update", openTabsSnapshot());
   }

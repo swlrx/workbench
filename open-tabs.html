@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>已打开的标签</title>
+<link rel="stylesheet" href="settings.css">
+</head>
+<body>
+<h2>已打开的标签</h2>
+  <h3 class="open-tabs-heading" id="open-tabs-heading">共打开 <span id="open-tabs-count" class="open-tabs-count" hidden></span> 个标签</h3>
+  <ul id="open-tabs" role="list"></ul>
+  <p id="tabs-status" role="status"></p>
+
+<div class="footer page-end"><div class="footer-right"><button id="done">关闭窗口</button></div></div>
+<script>
+const { ipcRenderer } = require('electron');
+// 主题跟随主进程
+ipcRenderer.on('theme:update', (_e, theme) => {
+  document.body.classList.toggle('light', theme === 'light');
+});
+ipcRenderer.invoke('theme:get').then(t => {
+  document.body.classList.toggle('light', t === 'light');
+}).catch(() => {});
+
+const openTabs = document.getElementById('open-tabs');
+const openTabsCount = document.getElementById('open-tabs-count');
+function showOpenTabsMessage(message) {
+  const item = document.createElement('li');
+  item.className = 'open-tabs-empty';
+  item.textContent = message;
+  openTabs.replaceChildren(item);
+}
+function renderOpenTabs(tabs) {
+  openTabsCount.textContent = String(tabs.length);
+  openTabsCount.hidden = false;
+  if (!tabs.length) {
+    showOpenTabsMessage('没有打开的标签');
+    return;
+  }
+  openTabs.replaceChildren();
+  for (const tab of tabs) {
+    const item = document.createElement('li');
+    item.className = 'open-tab';
+    const text = document.createElement('div');
+    text.className = 'open-tab-text';
+    const title = document.createElement('strong');
+    title.className = 'open-tab-title';
+    title.textContent = title.title = tab.title || '未命名标签';
+    const url = document.createElement('div');
+    url.className = 'open-tab-url';
+    url.textContent = url.title = tab.url;
+    text.append(title, url);
+    item.append(text);
+    if (tab.active) {
+      item.setAttribute('aria-current', 'true');
+      const badge = document.createElement('span');
+      badge.className = 'open-tab-badge';
+      badge.textContent = '当前';
+      item.append(badge);
+    }
+    const actions = document.createElement('div');
+    actions.className = 'actions';
+    for (const [action, label] of [['switch', '切换'], ['close', '关闭']]) {
+      const button = document.createElement('button');
+      button.textContent = label;
+      if (action === 'close') button.classList.add('danger');
+      button.disabled = action === 'switch' && tab.active;
+      button.addEventListener('click', async () => {
+        if (action === 'close' && !window.confirm(`关闭「${title.textContent}」？未保存的内容可能丢失。`)) return;
+        try { await ipcRenderer.invoke('settings:tab-action', action, tab.id); }
+        catch { document.getElementById('tabs-status').textContent = '未能操作标签，请重试。'; }
+      });
+      actions.append(button);
+    }
+    item.append(actions);
+    openTabs.append(item);
+  }
+}
+ipcRenderer.on('settings:open-tabs-update', (_event, tabs) => renderOpenTabs(tabs));
+ipcRenderer.invoke('settings:open-tabs').then(renderOpenTabs).catch(() => {
+  openTabsCount.hidden = true;
+  showOpenTabsMessage('无法读取已打开的标签');
+});
+
+document.getElementById('done').onclick = () => window.close();
+</script>
+</body>
+</html>

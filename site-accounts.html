@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>网站账号密码</title>
+<link rel="stylesheet" href="settings.css">
+</head>
+<body>
+<h2>网站账号密码</h2>
+<p class="hint">在登录页右击保存或填入，也可点击用户名框下拉选填。这里集中管理本机已保存的账号，不显示原密码。</p>
+<ul id="login-list" role="list"></ul>
+<p id="login-status" role="status"></p>
+<dialog id="login-edit">
+  <form method="dialog" autocomplete="off">
+    <h3>更新保存的密码</h3>
+    <p id="login-edit-target"></p>
+    <label>新密码<input id="login-edit-password" type="password" autocomplete="new-password" required></label>
+    <div class="footer-right"><button value="cancel" formnovalidate>取消</button><button class="primary" value="update">保存</button></div>
+  </form>
+</dialog>
+
+<div class="footer page-end"><div class="footer-right"><button id="done">关闭窗口</button></div></div>
+<script>
+const { ipcRenderer } = require('electron');
+// 主题跟随主进程
+ipcRenderer.on('theme:update', (_e, theme) => {
+  document.body.classList.toggle('light', theme === 'light');
+});
+ipcRenderer.invoke('theme:get').then(t => {
+  document.body.classList.toggle('light', t === 'light');
+}).catch(() => {});
+
+const loginList = document.getElementById('login-list');
+const loginStatus = document.getElementById('login-status');
+
+const loginEdit = document.getElementById('login-edit');
+const loginPassword = document.getElementById('login-edit-password');
+let editTarget = null;
+function loginRow(label, className) {
+  const row = document.createElement('li');
+  row.className = className;
+  row.textContent = label;
+  return row;
+}
+async function loadLogins() {
+  try {
+    const sites = await ipcRenderer.invoke('settings:login-list');
+    const rows = [];
+    for (const site of sites) {
+      rows.push(loginRow(site.origin + (site.unavailable ? ' · 暂时无法读取账号' : ''), 'login-site'));
+      for (const username of site.usernames) {
+        const row = document.createElement('li');
+        row.className = 'open-tab';
+        const name = document.createElement('strong');
+        name.className = 'open-tab-text open-tab-title';
+        name.textContent = name.title = username;
+        const update = document.createElement('button');
+        update.textContent = '更新密码';
+        update.onclick = () => {
+          editTarget = { origin: site.origin, username };
+          loginEdit.returnValue = '';
+          loginPassword.value = '';
+          document.getElementById('login-edit-target').textContent = `${site.origin} · ${username}`;
+          loginEdit.showModal();
+          loginPassword.focus();
+        };
+        const remove = document.createElement('button');
+        remove.textContent = '删除';
+        remove.onclick = () => {
+          if (window.confirm(`删除 ${site.origin} 中的「${username}」？`)) void changeLogin('delete', site.origin, username);
+        };
+        remove.className = 'danger';
+        const actions = document.createElement('div');
+        actions.className = 'actions';
+        actions.append(update, remove);
+        row.append(name, actions);
+        rows.push(row);
+      }
+    }
+    loginList.replaceChildren(...(rows.length ? rows : [loginRow('还没有保存网站账号。', 'open-tabs-empty')]));
+  } catch { loginList.replaceChildren(loginRow('无法读取本机保存的账号。', 'open-tabs-empty')); }
+}
+async function changeLogin(action, origin, username, password) {
+  try {
+    await ipcRenderer.invoke('settings:login-change', action, origin, username, password);
+    loginStatus.textContent = action === 'delete' ? '已删除保存的账号。' : '已更新本机保存的密码，不会更改网站密码。';
+    await loadLogins();
+  } catch { loginStatus.textContent = '操作未完成，请重试。'; }
+}
+loginEdit.addEventListener('close', () => {
+  const target = editTarget;
+  editTarget = null;
+  const password = loginPassword.value;
+  loginPassword.value = '';
+  if (target && loginEdit.returnValue === 'update' && password) void changeLogin('update', target.origin, target.username, password);
+});
+
+
+ipcRenderer.on('settings:login-update', () => void loadLogins());
+void loadLogins();
+
+document.getElementById('done').onclick = () => window.close();
+</script>
+</body>
+</html>
