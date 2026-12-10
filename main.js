@@ -226,14 +226,15 @@ function normalizeUrlShortcuts(urls, shortcuts) {
   const clean = {};
   const source = shortcuts && typeof shortcuts === "object" && !Array.isArray(shortcuts) ? shortcuts : {};
   urls.forEach((url, index) => {
-    const configured = Object.prototype.hasOwnProperty.call(source, url) ? source[url] : (DEFAULT_URL_SHORTCUTS[index] || "");
+    const explicit = Object.prototype.hasOwnProperty.call(source, url);
+    const configured = explicit ? source[url] : (DEFAULT_URL_SHORTCUTS[index] || "");
     const shortcut = normalizeShortcut(configured);
-    if (shortcut) clean[url] = shortcut;
+    if (shortcut || explicit) clean[url] = shortcut;
   });
   return clean;
 }
 
-function validateUrlShortcuts(urls, shortcuts) {
+function validateUrlShortcuts(urls, shortcuts, saveLoginShortcut) {
   const errors = [];
   const warnings = [];
   const owners = new Map();
@@ -246,6 +247,13 @@ function validateUrlShortcuts(urls, shortcuts) {
     if (owners.has(shortcut)) errors.push(`${shortcut} 同时分配给了两个网址`);
     else owners.set(shortcut, url);
     if (SHORTCUT_WARNINGS.has(shortcut)) warnings.push(`${shortcut}：${SHORTCUT_WARNINGS.get(shortcut)}`);
+  }
+  if (saveLoginShortcut) {
+    const key = normalizeShortcut(saveLoginShortcut);
+    if (!key || /^(?:Shift\+)?[A-Z0-9]$/.test(key)) errors.push("保存账号密码快捷键需使用功能键或 Ctrl、Alt 等组合键");
+    else if (RESERVED_SHORTCUTS.has(key)) errors.push(`${key}：${RESERVED_SHORTCUTS.get(key)}`);
+    else if (owners.has(key) || Object.values(normalizeUrlShortcuts(urls, shortcuts)).includes(key)) errors.push(`${key} 已用于网址跳转`);
+    else if (SHORTCUT_WARNINGS.has(key)) warnings.push(`${key}：${SHORTCUT_WARNINGS.get(key)}`);
   }
   return { valid: errors.length === 0, errors, warnings };
 }
@@ -300,7 +308,7 @@ function migrateLegacyTabSettings() {
 
 function loadAppSettings() {
   // 无历史配置时只生成空模板；首次打开由用户在“+”中新建网址。
-  const fallback = { microphone: true, camera: false, defaultUrl: "", urls: [], aliases: {}, shortcuts: {}, theme: "dark" };
+  const fallback = { microphone: true, camera: false, defaultUrl: "", urls: [], aliases: {}, shortcuts: {}, saveLoginShortcut: "", theme: "dark" };
   migrateLegacyTabSettings();
   try {
     const state = JSON.parse(fs.readFileSync(getAppSettingsPath(), "utf8"));
@@ -322,6 +330,7 @@ function loadAppSettings() {
       urls,
       aliases,
       shortcuts: normalizeUrlShortcuts(urls, state.shortcuts),
+      saveLoginShortcut: validateUrlShortcuts(urls, state.shortcuts, state.saveLoginShortcut).valid ? normalizeShortcut(state.saveLoginShortcut) : "",
       theme: state.theme === "light" ? "light" : "dark"
     };
   } catch {
@@ -340,6 +349,9 @@ function loadAppSettings() {
 
 function saveAppSettings(settings) {
   const urls = [...new Set((settings.urls || []).map(normalizeTabUrl).filter(Boolean))].slice(0, 100);
+  const shortcutValidation = validateUrlShortcuts(urls, settings.shortcuts || {}, settings.saveLoginShortcut);
+  if (!shortcutValidation.valid) throw new Error(shortcutValidation.errors.join("；"));
+  const saveLoginShortcut = normalizeShortcut(settings.saveLoginShortcut);
   if (urls.length === 0) {
     // 允许清空所有网址：写入空列表，下次启动进入空白引导状态
     const empty = {
@@ -350,6 +362,7 @@ function saveAppSettings(settings) {
       urls: [],
       aliases: {},
       shortcuts: {},
+      saveLoginShortcut,
       theme: settings.theme === "light" ? "light" : "dark"
     };
     fs.writeFileSync(getAppSettingsPath(), JSON.stringify(empty, null, 2), "utf8");
@@ -365,8 +378,7 @@ function saveAppSettings(settings) {
       if (alias) aliases[url] = alias;
     }
   }
-  const shortcutValidation = validateUrlShortcuts(urls, settings.shortcuts || {});
-  if (!shortcutValidation.valid) throw new Error(shortcutValidation.errors.join("；"));
+
   const shortcuts = normalizeUrlShortcuts(urls, settings.shortcuts);
   const clean = {
     version: 2,
@@ -376,6 +388,7 @@ function saveAppSettings(settings) {
     urls,
     aliases,
     shortcuts,
+    saveLoginShortcut,
     theme: settings.theme === "light" ? "light" : "dark"
   };
   fs.writeFileSync(getAppSettingsPath(), JSON.stringify(clean, null, 2), "utf8");
@@ -583,7 +596,7 @@ async function runLoginAction(action, page = activeLoginPage(), origin = page?.o
     const source = `(${workbenchLoginForm.toString()})(${JSON.stringify(page.url)}, ${JSON.stringify(credentials)})`;
     const result = await page.contents.executeJavaScriptInIsolatedWorld(1041, [{ code: source }]);
     if (!result) {
-      dialog.showMessageBoxSync(mainWindow, { type: "info", message: "未找到可安全识别的登录表单。", detail: "请打开有一组用户名和密码输入框的登录页。暂不支持跨站提交、内嵌框架或多密码输入框。" });
+      dialog.showMessageBoxSync(mainWindow, { type: "info", message: "未找到可安全识别的登录表单。", detail: "请在提交前填好用户名和密码。暂不支持跨站提交、会把密码放进网址的表单、内嵌框架或多密码输入框。" });
       return;
     }
     if (action === "save") {
@@ -1167,7 +1180,7 @@ ipcMain.handle("settings:get", () => loadAppSettings());
 ipcMain.handle("settings:save", (_event, settings) => saveAppSettings(settings || {}));
 ipcMain.handle("shortcuts:validate", (_event, settings) => {
   const urls = Array.isArray(settings?.urls) ? settings.urls.map(normalizeTabUrl).filter(Boolean) : [];
-  return validateUrlShortcuts(urls, settings?.shortcuts || {});
+  return validateUrlShortcuts(urls, settings?.shortcuts || {}, settings?.saveLoginShortcut);
 });
 
 // Tab IPC
@@ -1319,6 +1332,11 @@ function attachViewInputShortcuts(webContents, { allowBareShortcuts = true } = {
       return;
     }
     const settings = loadAppSettings();
+    if (allowBareShortcuts && shortcut === settings.saveLoginShortcut && activeLoginPage()?.contents === webContents) {
+      event.preventDefault();
+      if (!input.isAutoRepeat) void runLoginAction("save");
+      return;
+    }
     const target = settings.urls.find(url => settings.shortcuts?.[url] === shortcut);
     if (!target) return;
     event.preventDefault();

@@ -49,6 +49,8 @@
   .open-tab-url { margin-top: 2px; color: var(--fg-dim); font-size: 12px; line-height: 16px; }
   .open-tab-badge { flex: none; padding: 3px 8px; border: 1px solid var(--accent); border-radius: 10px; color: var(--fg); font-size: 11px; white-space: nowrap; }
   .open-tabs-empty { color: var(--fg-dim); padding: 12px; }
+  .login-shortcut-setting { display: grid; grid-template-columns: auto 150px 1fr; align-items: center; gap: 12px; margin: 0 0 16px; }
+  .login-shortcut-setting small { color: var(--fg-dim); }
 </style>
 </head>
 <body>
@@ -57,6 +59,11 @@
   <h3 class="open-tabs-heading" id="open-tabs-heading">当前已打开的标签 <span id="open-tabs-count" class="open-tabs-count" hidden></span></h3>
   <ul id="open-tabs" role="list"></ul>
 </section>
+<div class="login-shortcut-setting">
+  <label for="save-login-shortcut">保存账号密码快捷键</label>
+  <input id="save-login-shortcut" class="shortcut" type="text" placeholder="未设置" readonly aria-describedby="save-login-shortcut-hint">
+  <small id="save-login-shortcut-hint">点击输入框后按组合键；按 Backspace 或 Delete 清空。</small>
+</div>
 <div class="hint">可设置网址、标签别名和跳转快捷键。前四个网址默认使用 F1–F4；点击快捷键框后直接按下新组合，Backspace/Delete 可清空。保存时会检测重复及工作台/Windows 常见冲突。</div>
 <div id="list"></div>
 <div id="error"></div>
@@ -116,6 +123,20 @@ ipcRenderer.invoke('settings:open-tabs').then(renderOpenTabs).catch(() => {
   showOpenTabsMessage('无法读取已打开的标签');
 });
 let state = { urls: [], defaultUrl: '', aliases: {}, shortcuts: {} };
+const saveLoginInput = document.getElementById('save-login-shortcut');
+saveLoginInput.addEventListener('focus', () => saveLoginInput.classList.add('recording'));
+saveLoginInput.addEventListener('blur', () => saveLoginInput.classList.remove('recording'));
+saveLoginInput.addEventListener('keydown', event => {
+  if (event.key === 'Tab') return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.key === 'Escape') { saveLoginInput.blur(); return; }
+  const clear = event.key === 'Backspace' || event.key === 'Delete';
+  const shortcut = clear ? '' : shortcutFromEvent(event);
+  if (!clear && !shortcut) return;
+  saveLoginInput.value = state.saveLoginShortcut = shortcut;
+  errorEl.textContent = '';
+});
 
 // 主题跟随主进程
 ipcRenderer.on('theme:update', (_e, theme) => {
@@ -272,6 +293,7 @@ document.getElementById('save').addEventListener('click', async () => {
 
 ipcRenderer.invoke('settings:get').then(settings => {
   state = { ...settings, urls: [...settings.urls], aliases: { ...(settings.aliases || {}) }, shortcuts: { ...(settings.shortcuts || {}) } };
+  saveLoginInput.value = state.saveLoginShortcut || '';
   render();
 }).catch(error => { errorEl.textContent = error.message; });
 </script>

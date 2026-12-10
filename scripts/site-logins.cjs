@@ -110,14 +110,17 @@ function workbenchLoginForm(expectedUrl, credentials, trigger) {
   };
   if (form && (!sameOrigin(form.action) || Array.from(form.elements).some(element =>
     element.hasAttribute("formaction") && !sameOrigin(element.getAttribute("formaction"))))) return null;
-  // Don't encourage storing credentials from forms that submit them in the URL.
-  if (form && (form.method === "get" || Array.from(form.elements).some(element =>
+  // JS login forms often omit method and field names. An unnamed password is
+  // not serialized by a native GET form; keep blocking named GET passwords.
+  if (form && password.name && (form.method === "get" || Array.from(form.elements).some(element =>
     element.getAttribute("formmethod")?.toLowerCase() === "get"))) return null;
-  const names = inputs.filter(input => input.form === form && ["text", "email", "tel"].includes(input.type) &&
+  const description = input => [input.name, input.id, input.placeholder, input.getAttribute("aria-label"),
+    ...Array.from(input.labels || [], label => label.textContent)].join(" ");
+  const names = inputs.filter(input => input.form === form && ["text", "email", "tel", "number", "search"].includes(input.type) &&
     !/\bone-time-code\b/i.test(input.autocomplete) &&
-    !/captcha|otp|verify|验证码/i.test(`${input.name} ${input.id} ${input.placeholder}`));
+    !/captcha|otp|verify|verification|验证码/i.test(description(input)));
   const preferred = names.filter(input => /\busername\b/i.test(input.autocomplete));
-  const probable = names.filter(input => /user|email|account|login|phone|mobile|用户名|账号|邮箱|手机/i.test(`${input.name} ${input.id} ${input.placeholder}`));
+  const probable = names.filter(input => /user|email|account|login|phone|mobile|用户名|账号|工号|邮箱|手机/i.test(description(input)));
   const candidates = preferred.length ? preferred : probable.length ? probable : names;
   if (candidates.length !== 1) return null;
   const [username] = candidates;
