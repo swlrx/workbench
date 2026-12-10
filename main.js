@@ -234,7 +234,7 @@ function normalizeUrlShortcuts(urls, shortcuts) {
   return clean;
 }
 
-function validateUrlShortcuts(urls, shortcuts, saveLoginShortcut) {
+function validateUrlShortcuts(urls, shortcuts) {
   const errors = [];
   const warnings = [];
   const owners = new Map();
@@ -248,13 +248,7 @@ function validateUrlShortcuts(urls, shortcuts, saveLoginShortcut) {
     else owners.set(shortcut, url);
     if (SHORTCUT_WARNINGS.has(shortcut)) warnings.push(`${shortcut}：${SHORTCUT_WARNINGS.get(shortcut)}`);
   }
-  if (saveLoginShortcut) {
-    const key = normalizeShortcut(saveLoginShortcut);
-    if (!key || /^(?:Shift\+)?[A-Z0-9]$/.test(key)) errors.push("保存账号密码快捷键需使用功能键或 Ctrl、Alt 等组合键");
-    else if (RESERVED_SHORTCUTS.has(key)) errors.push(`${key}：${RESERVED_SHORTCUTS.get(key)}`);
-    else if (owners.has(key) || Object.values(normalizeUrlShortcuts(urls, shortcuts)).includes(key)) errors.push(`${key} 已用于网址跳转`);
-    else if (SHORTCUT_WARNINGS.has(key)) warnings.push(`${key}：${SHORTCUT_WARNINGS.get(key)}`);
-  }
+
   return { valid: errors.length === 0, errors, warnings };
 }
 
@@ -308,7 +302,7 @@ function migrateLegacyTabSettings() {
 
 function loadAppSettings() {
   // 无历史配置时只生成空模板；首次打开由用户在“+”中新建网址。
-  const fallback = { microphone: true, camera: false, defaultUrl: "", urls: [], aliases: {}, shortcuts: {}, saveLoginShortcut: "", theme: "dark" };
+  const fallback = { microphone: true, camera: false, defaultUrl: "", urls: [], aliases: {}, shortcuts: {}, theme: "dark" };
   migrateLegacyTabSettings();
   try {
     const state = JSON.parse(fs.readFileSync(getAppSettingsPath(), "utf8"));
@@ -330,7 +324,7 @@ function loadAppSettings() {
       urls,
       aliases,
       shortcuts: normalizeUrlShortcuts(urls, state.shortcuts),
-      saveLoginShortcut: validateUrlShortcuts(urls, state.shortcuts, state.saveLoginShortcut).valid ? normalizeShortcut(state.saveLoginShortcut) : "",
+
       theme: state.theme === "light" ? "light" : "dark"
     };
   } catch {
@@ -349,9 +343,9 @@ function loadAppSettings() {
 
 function saveAppSettings(settings) {
   const urls = [...new Set((settings.urls || []).map(normalizeTabUrl).filter(Boolean))].slice(0, 100);
-  const shortcutValidation = validateUrlShortcuts(urls, settings.shortcuts || {}, settings.saveLoginShortcut);
+  const shortcutValidation = validateUrlShortcuts(urls, settings.shortcuts || {});
   if (!shortcutValidation.valid) throw new Error(shortcutValidation.errors.join("；"));
-  const saveLoginShortcut = normalizeShortcut(settings.saveLoginShortcut);
+
   if (urls.length === 0) {
     // 允许清空所有网址：写入空列表，下次启动进入空白引导状态
     const empty = {
@@ -362,7 +356,7 @@ function saveAppSettings(settings) {
       urls: [],
       aliases: {},
       shortcuts: {},
-      saveLoginShortcut,
+
       theme: settings.theme === "light" ? "light" : "dark"
     };
     fs.writeFileSync(getAppSettingsPath(), JSON.stringify(empty, null, 2), "utf8");
@@ -388,7 +382,7 @@ function saveAppSettings(settings) {
     urls,
     aliases,
     shortcuts,
-    saveLoginShortcut,
+
     theme: settings.theme === "light" ? "light" : "dark"
   };
   fs.writeFileSync(getAppSettingsPath(), JSON.stringify(clean, null, 2), "utf8");
@@ -442,16 +436,20 @@ function setTheme(theme) {
 ipcMain.handle("theme:set", (_event, theme) => setTheme(theme));
 ipcMain.handle("theme:get", () => currentTheme);
 
-function showUrlManager() {
+function showUrlManager(section = "urls") {
   if (settingsWindow && !settingsWindow.isDestroyed()) {
     settingsWindow.show();
     settingsWindow.focus();
+    const contents = settingsWindow.webContents;
+    const select = () => { if (!contents.isDestroyed()) contents.send("settings:section", section); };
+    if (contents.isLoadingMainFrame()) contents.once("did-finish-load", select);
+    else select();
     return;
   }
   settingsWindow = new BrowserWindow({
     parent: mainWindow,
     modal: true,
-    title: "网址与快捷键管理",
+    title: "工作台设置",
     width: 1080,
     height: 560,
     minWidth: 900,
@@ -462,7 +460,9 @@ function showUrlManager() {
     webPreferences: { nodeIntegration: true, contextIsolation: false, sandbox: false }
   });
   settingsWindow.setMenuBarVisibility(false);
-  settingsWindow.loadFile(path.join(__dirname, "settings.html"));
+  settingsWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  settingsWindow.webContents.on("will-frame-navigate", event => event.preventDefault());
+  settingsWindow.loadFile(path.join(__dirname, "settings.html"), { query: { section } });
   settingsWindow.on("closed", () => { settingsWindow = null; });
 }
 
@@ -525,7 +525,8 @@ function isCurrentLoginPage(page) {
 
 const loginMenuLabel = username => username.replace(/[\p{Cc}\p{Cf}]/gu, "�").replaceAll("&", "&&");
 
-async function showLoginPicker(action, page, origin = page?.origin, anchor) {
+async function showLoginPicker(page, anchor) {
+  const { origin } = page;
   if (loginActionRunning || loginPicker || !mainWindow || mainWindow.isDestroyed() || !origin) return;
   loginActionRunning = true;
   try {
@@ -536,9 +537,9 @@ async function showLoginPicker(action, page, origin = page?.origin, anchor) {
       return;
     }
     const menu = Menu.buildFromTemplate([
-      { label: `${action === "delete" ? "选择要删除的账号" : "选择已保存的账号"} · ${origin}`, enabled: false },
+      { label: `选择已保存的账号 · ${origin}`, enabled: false },
       { type: "separator" },
-      ...names.map(username => ({ label: loginMenuLabel(username), click: () => void runLoginAction(action, page, origin, username, Boolean(anchor)) })),
+      ...names.map(username => ({ label: loginMenuLabel(username), click: () => void runLoginAction("fill", page, origin, username, Boolean(anchor)) })),
       ...(anchor && origin.startsWith("http:") ? [{ type: "separator" }, { label: "HTTP 传输不加密，请仅在可信网络使用", enabled: false }] : [])
     ]);
     loginPicker = menu;
@@ -565,7 +566,7 @@ ipcMain.on("site-login:pick", (event, url, left, bottom) => {
   const { x, y, width, height } = page.view.getBounds();
   const zoom = page.contents.getZoomFactor();
   const clamp = (value, size) => Math.round(Math.max(0, Math.min(value, Math.max(0, size - 1))));
-  void showLoginPicker("fill", page, page.origin, { x: x + clamp(left * zoom, width), y: y + clamp(bottom * zoom, height) });
+  void showLoginPicker(page, { x: x + clamp(left * zoom, width), y: y + clamp(bottom * zoom, height) });
 });
 
 async function runLoginAction(action, page = activeLoginPage(), origin = page?.origin, username, chosenOnPage = false) {
@@ -577,19 +578,15 @@ async function runLoginAction(action, page = activeLoginPage(), origin = page?.o
       return;
     }
     if (page && !isCurrentLoginPage(page)) return;
-    const label = action === "delete" ? "删除" : action === "fill" ? "填入" : "保存";
-    const httpWarning = origin.startsWith("http:") && action !== "delete" ? "\n\n此站点使用 HTTP，凭证在网络传输中没有加密，请仅在可信网络和站点使用。" : "";
+    const label = action === "fill" ? "填入" : "保存";
+    const httpWarning = origin.startsWith("http:") ? "\n\n此站点使用 HTTP，凭证在网络传输中没有加密，请仅在可信网络和站点使用。" : "";
     if (!chosenOnPage && (await dialog.showMessageBox(mainWindow, {
-      type: httpWarning || action === "delete" ? "warning" : "question",
+      type: httpWarning ? "warning" : "question",
       title: "网站账号密码",
       message: `${label}此站点的账号密码？`, detail: origin + (username ? `\n账号：${username.replace(/[\p{Cc}\p{Cf}]/gu, "�")}` : "") + httpWarning,
       buttons: [label, "取消"], defaultId: 1, cancelId: 1, noLink: true
     })).response !== 0) return;
-    if (action === "delete") {
-      await siteLogins.remove(origin, username);
-      setupApplicationMenu();
-      return;
-    }
+
     const credentials = action === "fill" ? await siteLogins.get(origin, username) : null;
     if (action === "fill" && !credentials) return;
     if (!isCurrentLoginPage(page)) return;
@@ -602,7 +599,6 @@ async function runLoginAction(action, page = activeLoginPage(), origin = page?.o
     if (action === "save") {
       if (!isCurrentLoginPage(page)) return;
       await siteLogins.put(origin, result);
-      setupApplicationMenu();
       dialog.showMessageBoxSync(mainWindow, { type: "info", message: "账号密码已加密保存在本机。" });
     }
   } catch {
@@ -613,19 +609,16 @@ async function runLoginAction(action, page = activeLoginPage(), origin = page?.o
 }
 
 function loginMenu() {
-  let origins = [];
-  try { origins = [...siteLogins.read().keys()].sort(); } catch { /* 留给用户操作时提示存储错误 */ }
   return {
     label: "网站账号密码",
     submenu: [
+      { label: "管理网站账号密码…", click: () => showUrlManager("logins") },
       { label: "保存当前登录表单…", click: () => void runLoginAction("save") },
       { label: "填入当前登录表单…", click: () => {
         const page = activeLoginPage();
-        if (page) void showLoginPicker("fill", page);
+        if (page) void showLoginPicker(page);
         else dialog.showMessageBoxSync(mainWindow, { type: "info", message: "请先打开已配置网站的登录页。" });
-      } },
-      { label: "删除已保存的账号密码", enabled: origins.length > 0,
-        submenu: origins.length ? origins.map(origin => ({ label: origin, click: () => void showLoginPicker("delete", null, origin) })) : [{ label: "无已保存的账号密码", enabled: false }] }
+      } }
     ]
   };
 }
@@ -697,7 +690,8 @@ function setupApplicationMenu() {
           click: () => newTab(url)
         })),
         { type: "separator" },
-        { label: "管理网址与快捷键...", click: showUrlManager }
+        { label: "管理网址与快捷键...", click: () => showUrlManager() },
+        { label: "管理已打开的标签…", click: () => showUrlManager("tabs") }
       ]
     },
     {
@@ -956,6 +950,12 @@ function showContentContextMenu(view, params) {
     ]).popup({ window: mainWindow });
     return;
   }
+  const page = params.frame ? activeLoginPage() : null;
+  const loginActions = page?.view === view && params.frame === page.frame ? [
+    { type: "separator" },
+    { label: "保存账号密码…", click: () => void runLoginAction("save", page) },
+    { label: "填入账号密码…", click: () => void showLoginPicker(page) }
+  ] : [];
   const menu = Menu.buildFromTemplate([
     { label: "后退", enabled: view.webContents.canGoBack(), click: () => view.webContents.goBack() },
     { label: "前进", enabled: view.webContents.canGoForward(), click: () => view.webContents.goForward() },
@@ -965,7 +965,8 @@ function showContentContextMenu(view, params) {
     { type: "separator" },
     copySelection,
     { role: "paste", label: "粘贴", enabled: params.isEditable },
-    { label: "在浏览器中打开", click: () => shell.openExternal(view.webContents.getURL()) }
+    { label: "在浏览器中打开", click: () => shell.openExternal(view.webContents.getURL()) },
+    ...loginActions
   ]);
   menu.popup({ window: mainWindow });
 }
@@ -1177,10 +1178,13 @@ ipcMain.handle("link:open-external", async (_event, value) => {
 ipcMain.handle("autostart:get", () => getAutoStartStatus());
 ipcMain.handle("autostart:set", (_event, enabled) => setAutoStart(enabled));
 ipcMain.handle("settings:get", () => loadAppSettings());
-ipcMain.handle("settings:save", (_event, settings) => saveAppSettings(settings || {}));
+ipcMain.handle("settings:save", (event, settings) => {
+  checkSettingsSender(event);
+  return saveAppSettings(settings || {});
+});
 ipcMain.handle("shortcuts:validate", (_event, settings) => {
   const urls = Array.isArray(settings?.urls) ? settings.urls.map(normalizeTabUrl).filter(Boolean) : [];
-  return validateUrlShortcuts(urls, settings?.shortcuts || {}, settings?.saveLoginShortcut);
+  return validateUrlShortcuts(urls, settings?.shortcuts || {});
 });
 
 // Tab IPC
@@ -1213,13 +1217,56 @@ ipcMain.on("link:context-menu", (event, linkURL, selectionText) => {
 });
 
 function openTabsSnapshot() {
-  return views.map(v => ({ title: v.title, url: currentTabUrl(v), active: activeId === v.id }));
+  return views.map(v => ({ id: v.id, title: v.title, url: currentTabUrl(v), active: activeId === v.id }));
+}
+
+function checkSettingsSender(event) {
+  if (event.sender !== settingsWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error("仅工作台设置可操作");
 }
 
 ipcMain.handle("settings:open-tabs", event => {
-  if (event.sender !== settingsWindow?.webContents || event.senderFrame !== event.sender.mainFrame) return [];
+  checkSettingsSender(event);
   return openTabsSnapshot();
 });
+
+ipcMain.handle("settings:tab-action", (event, action, id) => {
+  checkSettingsSender(event);
+  if (!Number.isInteger(id) || !views.some(entry => entry.id === id)) return;
+  if (action === "switch") {
+    switchTab(id);
+    settingsWindow.close();
+  } else if (action === "close") closeTab(id);
+});
+
+ipcMain.handle("settings:login-list", async event => {
+  checkSettingsSender(event);
+  const result = [];
+  for (const origin of [...siteLogins.read().keys()].sort()) {
+    try { result.push({ origin, usernames: await siteLogins.usernames(origin) }); }
+    catch { result.push({ origin, usernames: [], unavailable: true }); }
+  }
+  return result;
+});
+
+ipcMain.handle("settings:login-change", async (event, action, origin, username, password) => {
+  checkSettingsSender(event);
+  if (!origin || getLoginOrigin(origin) !== origin || typeof username !== "string" || !username.trim() ||
+      !(action === "delete" || (action === "update" && typeof password === "string" && password.length))) throw new Error("账号参数无效");
+  if (loginActionRunning) throw new Error("正在处理另一项账号操作，请重试");
+  loginActionRunning = true;
+  try {
+    if (action === "delete") await siteLogins.remove(origin, username);
+    else {
+      if (!(await siteLogins.usernames(origin)).includes(username)) throw new Error("账号不存在");
+      await siteLogins.put(origin, { username, password });
+    }
+  } catch {
+    throw new Error("无法修改本机加密账号，请检查系统加密和存储状态");
+  } finally {
+    loginActionRunning = false;
+  }
+});
+
 
 function syncOpenTabs() {
   if (settingsWindow && !settingsWindow.isDestroyed()) {
@@ -1332,11 +1379,7 @@ function attachViewInputShortcuts(webContents, { allowBareShortcuts = true } = {
       return;
     }
     const settings = loadAppSettings();
-    if (allowBareShortcuts && shortcut === settings.saveLoginShortcut && activeLoginPage()?.contents === webContents) {
-      event.preventDefault();
-      if (!input.isAutoRepeat) void runLoginAction("save");
-      return;
-    }
+
     const target = settings.urls.find(url => settings.shortcuts?.[url] === shortcut);
     if (!target) return;
     event.preventDefault();
@@ -1488,6 +1531,8 @@ function closeTab(id) {
   views.splice(idx, 1);
   if (views.length === 0) {
     // 不再回落预存默认网址：保存空状态并引导新建
+    activeId = null;
+    syncTabbar();
     saveTabState();
     promptForNewTab();
     return;
