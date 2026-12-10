@@ -1,8 +1,11 @@
-const { app, BrowserWindow, WebContentsView, clipboard, dialog, Menu, Notification, screen, session, ipcMain, shell } = require("electron");
+const { app, BrowserWindow, WebContentsView, clipboard, dialog, Menu, Notification, safeStorage, screen, session, ipcMain, shell } = require("electron");
 const fs = require("fs");
 const path = require("path");
 const { autoUpdater } = require("electron-updater");
 const { injectNativeNotificationBridge } = require("./renderer-injections");
+const { createLoginStore, getLoginOrigin, workbenchLoginForm } = require("./scripts/site-logins.cjs");
+const siteLogins = createLoginStore(() => app.getPath("userData"), safeStorage);
+let loginActionRunning = false;
 
 // Add trusted self-signed certificate hosts here for private deployments.
 // Keep the public repository empty by default.
@@ -488,6 +491,83 @@ function saveWindowState() {
   }
 }
 
+function activeLoginPage() {
+  const contents = views.find(entry => entry.id === activeId)?.view.webContents;
+  if (!contents || contents.isDestroyed() || contents.isLoadingMainFrame()) return null;
+  const frame = contents.mainFrame;
+  const url = frame.url;
+  const origin = getLoginOrigin(url);
+  if (!origin || !loadAppSettings().urls.some(configured => getLoginOrigin(configured) === origin)) return null;
+  return { contents, frame, url, origin };
+}
+
+async function runLoginAction(action, deleteOrigin) {
+  if (loginActionRunning || !mainWindow || mainWindow.isDestroyed()) return;
+  loginActionRunning = true;
+  try {
+    const page = action === "delete" ? null : activeLoginPage();
+    const origin = deleteOrigin || page?.origin;
+    if (!origin) {
+      dialog.showMessageBoxSync(mainWindow, { type: "info", message: "请先打开已配置网站的登录页。", detail: "如果登录页跳转到不同域名或端口，请先将实际登录站点加入网址管理。" });
+      return;
+    }
+    const entries = siteLogins.read();
+    if (action === "fill" && !entries.has(origin)) {
+      dialog.showMessageBoxSync(mainWindow, { type: "info", message: "此站点还没有保存账号密码。" });
+      return;
+    }
+    const label = action === "delete" ? "删除" : action === "fill" ? "填入" : entries.has(origin) ? "更新保存" : "保存";
+    const httpWarning = origin.startsWith("http:") && action !== "delete" ? "\n\n此站点使用 HTTP，凭证在网络传输中没有加密，请仅在可信网络和站点使用。" : "";
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: httpWarning || action === "delete" ? "warning" : "question",
+      title: "网站账号密码",
+      message: `${label}此站点的账号密码？`, detail: origin + httpWarning,
+      buttons: [label, "取消"], defaultId: 1, cancelId: 1, noLink: true
+    });
+    if (response !== 0) return;
+    if (action === "delete") {
+      await siteLogins.remove(origin);
+      setupApplicationMenu();
+      return;
+    }
+    const credentials = action === "fill" ? await siteLogins.get(origin) : null;
+    if (action === "fill" && !credentials) return;
+    const current = activeLoginPage();
+    if (!current || current.frame !== page.frame || current.contents !== page.contents || current.url !== page.url) return;
+    const source = `(${workbenchLoginForm.toString()})(${JSON.stringify(page.url)}, ${JSON.stringify(credentials)})`;
+    const result = await page.contents.executeJavaScriptInIsolatedWorld(1041, [{ code: source }]);
+    if (!result) {
+      dialog.showMessageBoxSync(mainWindow, { type: "info", message: "未找到可安全识别的登录表单。", detail: "请打开有一组用户名和密码输入框的登录页。暂不支持跨站提交、内嵌框架或多密码输入框。" });
+      return;
+    }
+    if (action === "save") {
+      const after = activeLoginPage();
+      if (!after || after.frame !== page.frame || after.contents !== page.contents || after.url !== page.url) return;
+      await siteLogins.put(origin, result);
+      setupApplicationMenu();
+      dialog.showMessageBoxSync(mainWindow, { type: "info", message: "账号密码已加密保存在本机。" });
+    }
+  } catch {
+    dialog.showErrorBox("网站账号密码", "操作失败。请确认系统加密可用、存储文件可用，并在登录页重试。");
+  } finally {
+    loginActionRunning = false;
+  }
+}
+
+function loginMenu() {
+  let origins = [];
+  try { origins = [...siteLogins.read().keys()].sort(); } catch { /* 留给用户操作时提示存储错误 */ }
+  return {
+    label: "网站账号密码",
+    submenu: [
+      { label: "保存当前登录表单…", click: () => void runLoginAction("save") },
+      { label: "填入当前登录表单…", click: () => void runLoginAction("fill") },
+      { label: "删除已保存的账号密码", enabled: origins.length > 0,
+        submenu: origins.length ? origins.map(origin => ({ label: origin, click: () => void runLoginAction("delete", origin) })) : [{ label: "无已保存的账号密码", enabled: false }] }
+    ]
+  };
+}
+
 function setupApplicationMenu() {
   const settings = loadAppSettings();
   const autoStart = getAutoStartStatus();
@@ -506,6 +586,8 @@ function setupApplicationMenu() {
     {
       label: "设置",
       submenu: [
+        loginMenu(),
+        { type: "separator" },
         {
           label: "允许麦克风",
           type: "checkbox",

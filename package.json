@@ -1,6 +1,6 @@
 {
   "name": "workbench",
-  "version": "3.5.41",
+  "version": "3.5.42",
   "description": "工作台 Workbench - 多标签内网客户端",
   "main": "main.js",
   "author": "swlrx",
@@ -11,7 +11,7 @@
     "dist:win": "electron-builder --win nsis --x64"
   },
   "devDependencies": {
-    "electron": "45.6.2",
+    "electron": "45.7.0",
     "electron-builder": "^24.13.3"
   },
   "build": {
@@ -32,6 +32,7 @@
       "main.js",
       "preload.js",
       "renderer-injections.js",
+      "scripts/site-logins.cjs",
       "update-progress.html",
       "tabbar.html",
       "settings.html",
