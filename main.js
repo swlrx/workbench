@@ -509,10 +509,10 @@ function saveWindowState() {
   }
 }
 
-function activeLoginPage() {
+function activeLoginPage({ allowLoading = false } = {}) {
   const view = views.find(entry => entry.id === activeId)?.view;
   const contents = view?.webContents;
-  if (!contents || contents.isDestroyed() || contents.isLoadingMainFrame()) return null;
+  if (!contents || contents.isDestroyed() || (!allowLoading && contents.isLoadingMainFrame())) return null;
   const frame = contents.mainFrame;
   const url = frame.url;
   const origin = getLoginOrigin(url);
@@ -933,6 +933,24 @@ function copyUrl(url) {
 
 function showContentContextMenu(view, params) {
   const link = webLinkUrl(params.linkURL);
+  const contents = view.webContents;
+  const isTopFrame = params.frame && !contents.isDestroyed() && params.frame === contents.mainFrame;
+  // Show the commands immediately, but never retarget them to a different page after a navigation.
+  const page = isTopFrame ? activeLoginPage({ allowLoading: true }) : null;
+  const loginAction = (label, run) => ({ label, click: () => {
+    if (page?.view === view && isCurrentLoginPage(page)) return void run();
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    dialog.showMessageBoxSync(mainWindow, {
+      type: "info",
+      message: "当前页面暂不能操作账号密码。",
+      detail: page?.view === view ? "请在当前登录页加载完成后重新右击。" : "请打开已加入网址管理的网站登录页。"
+    });
+  } });
+  const loginActions = isTopFrame ? [
+    { type: "separator" },
+    loginAction("保存账号密码…", () => runLoginAction("save", page)),
+    loginAction("填入账号密码…", () => showLoginPicker(page))
+  ] : [];
   // Snapshot the selection before the native menu moves focus off the page.
   const text = params.selectionText;
   const copySelection = { label: "复制", enabled: Boolean(text), click: () => {
@@ -951,16 +969,12 @@ function showContentContextMenu(view, params) {
       } },
       { label: "在工作台打开", click: () => newTab(link) },
       { label: "复制 URL", click: () => copyUrl(link) },
-      ...(text ? [{ type: "separator" }, copySelection] : [])
+      ...(text ? [{ type: "separator" }, copySelection] : []),
+      ...loginActions
     ]).popup({ window: mainWindow });
     return;
   }
-  const page = params.frame ? activeLoginPage() : null;
-  const loginActions = page?.view === view && params.frame === page.frame ? [
-    { type: "separator" },
-    { label: "保存账号密码…", click: () => void runLoginAction("save", page) },
-    { label: "填入账号密码…", click: () => void showLoginPicker(page) }
-  ] : [];
+
   const menu = Menu.buildFromTemplate([
     { label: "后退", enabled: view.webContents.canGoBack(), click: () => view.webContents.goBack() },
     { label: "前进", enabled: view.webContents.canGoForward(), click: () => view.webContents.goForward() },
@@ -1221,7 +1235,7 @@ ipcMain.on("link:context-menu", (event, linkURL, selectionText) => {
   const entry = views.find(v => v.view.webContents === event.sender && v.id === activeId);
   if (!entry || event.senderFrame !== event.sender.mainFrame || typeof linkURL !== "string" || typeof selectionText !== "string") return;
   if (!webLinkUrl(linkURL) && !selectionText) return;
-  showContentContextMenu(entry.view, { linkURL, selectionText });
+  showContentContextMenu(entry.view, { linkURL, selectionText, frame: event.senderFrame });
 });
 
 function openTabsSnapshot() {
