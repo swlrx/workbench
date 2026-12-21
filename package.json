@@ -1,6 +1,6 @@
 {
   "name": "workbench",
-  "version": "3.5.47",
+  "version": "3.5.48",
   "description": "工作台 Workbench - 多标签内网客户端",
   "main": "main.js",
   "author": "swlrx",
@@ -11,7 +11,7 @@
     "dist:win": "electron-builder --win nsis --x64"
   },
   "devDependencies": {
-    "electron": "45.7.0",
+    "electron": "45.8.2",
     "electron-builder": "^24.13.3"
   },
   "build": {

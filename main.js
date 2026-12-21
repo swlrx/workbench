@@ -542,8 +542,8 @@ async function showLoginPicker(page, anchor) {
     const menu = Menu.buildFromTemplate([
       { label: `选择已保存的账号 · ${origin}`, enabled: false },
       { type: "separator" },
-      ...names.map(username => ({ label: loginMenuLabel(username), click: () => void runLoginAction("fill", page, origin, username, Boolean(anchor)) })),
-      ...(anchor && origin.startsWith("http:") ? [{ type: "separator" }, { label: "HTTP 传输不加密，请仅在可信网络使用", enabled: false }] : [])
+      ...names.map(username => ({ label: loginMenuLabel(username), click: () => void runLoginAction("fill", page, origin, username) })),
+      ...(origin.startsWith("http:") ? [{ type: "separator" }, { label: "HTTP 传输不加密，请仅在可信网络使用", enabled: false }] : [])
     ]);
     loginPicker = menu;
     const close = details => { if (details.isMainFrame) menu.closePopup(mainWindow); };
@@ -572,7 +572,7 @@ ipcMain.on("site-login:pick", (event, url, left, bottom) => {
   void showLoginPicker(page, { x: x + clamp(left * zoom, width), y: y + clamp(bottom * zoom, height) });
 });
 
-async function runLoginAction(action, page = activeLoginPage(), origin = page?.origin, username, chosenOnPage = false) {
+async function runLoginAction(action, page = activeLoginPage(), origin = page?.origin, username) {
   if (loginActionRunning || !mainWindow || mainWindow.isDestroyed()) return;
   loginActionRunning = true;
   try {
@@ -581,13 +581,12 @@ async function runLoginAction(action, page = activeLoginPage(), origin = page?.o
       return;
     }
     if (page && !isCurrentLoginPage(page)) return;
-    const label = action === "fill" ? "填入" : "保存";
     const httpWarning = origin.startsWith("http:") ? "\n\n此站点使用 HTTP，凭证在网络传输中没有加密，请仅在可信网络和站点使用。" : "";
-    if (!chosenOnPage && (await dialog.showMessageBox(mainWindow, {
+    if (action === "save" && (await dialog.showMessageBox(mainWindow, {
       type: httpWarning ? "warning" : "question",
       title: "网站账号密码",
-      message: `${label}此站点的账号密码？`, detail: origin + (username ? `\n账号：${username.replace(/[\p{Cc}\p{Cf}]/gu, "�")}` : "") + httpWarning,
-      buttons: [label, "取消"], defaultId: 1, cancelId: 1, noLink: true
+      message: "保存此站点的账号密码？", detail: origin + httpWarning,
+      buttons: ["保存", "取消"], defaultId: 1, cancelId: 1, noLink: true
     })).response !== 0) return;
 
     const credentials = action === "fill" ? await siteLogins.get(origin, username) : null;
